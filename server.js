@@ -5,12 +5,15 @@ const path = require('path');
 const fs = require('fs');
 const multer = require('multer');
 
+const os = require('os');
+
 const cfg = require('./lib/config');
 const dbm = require('./lib/db');
 const sheets = require('./lib/sheets');
 const boardlib = require('./lib/board');
 const mapping = require('./lib/mapping');
 const importers = require('./lib/importers');
+const backup = require('./lib/backup');
 const { roleFor } = require('./lib/roles');
 
 const PIPELINE_STAGES = ['Planned', 'In Development', 'Live'];
@@ -19,6 +22,21 @@ const LANE_RAW_KEY = { pipeline: 'proj', followups: 'fu', shipments: 'ship', ord
 
 const uploadLogo = multer({ storage: multer.memoryStorage(), limits: { fileSize: cfg.LOGO_MAX_BYTES } });
 const uploadData = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024 } });
+const uploadDb = multer({ storage: multer.memoryStorage(), limits: { fileSize: 64 * 1024 * 1024 } });
+
+function setupComplete() { return dbm.getSetting('setup_complete', '0') === '1'; }
+// Accept a bare Sheet ID or a full Google Sheets URL.
+function parseSheetId(s) {
+  s = String(s || '').trim();
+  const m = s.match(/\/d\/([a-zA-Z0-9-_]+)/);
+  return m ? m[1] : s;
+}
+// All owner emails (env-configured plus in-app), for sharing created sheets.
+function allOwnerEmails() {
+  const set = new Set(cfg.OWNER_EMAILS);
+  for (const o of dbm.listOwners()) if (o.email) set.add(o.email);
+  return [...set];
+}
 
 // One-time: carry an existing sheet Access tab into the DB if DB access is empty.
 (async function seedAccessFromSheet() {
@@ -56,7 +74,7 @@ function publicSettings() {
 }
 
 const app = express();
-app.set('trust proxy', cfg.TRUST_PROXY === 'true' ? true : cfg.TRUST_PROXY);
+app.set('trust proxy', cfg.TRUST_PROXY === 'true' ? true : (cfg.TRUST_PROXY === 'false' ? false : cfg.TRUST_PROXY));
 app.use(express.json());
 app.use(express.static(path.join(__dirname, 'public')));
 
@@ -64,7 +82,7 @@ async function requireEditor(req, res) { const me = roleFor(req); if (me.role !=
 async function requireOwner(req, res) { const me = roleFor(req); if (!me.owner) { res.status(403).json({ error: 'Only an owner can do that.' }); return null; } return me; }
 
 app.get('/healthz', (_req, res) => res.json({ ok: true }));
-app.get('/api/me', (req, res) => res.json(roleFor(req)));
+app.get('/api/me', (req, res) => res.json({ ...roleFor(req), setup_needed: !setupComplete() }));
 
 app.get('/logo', (_req, res) => {
   const name = dbm.getSetting('logo_path', '');
@@ -77,6 +95,9 @@ app.get('/logo', (_req, res) => {
 app.get('/api/board', async (req, res) => {
   try {
     const me = roleFor(req);
+    if (!setupComplete()) {
+      return res.json({ setup_needed: true, user: me.email || null, can_claim: !!me.email, settings: publicSettings() });
+    }
     const board = await buildBoard();
     res.json({
       ...board,
@@ -157,12 +178,77 @@ app.post('/api/cards/delete', async (req, res) => {
   try { dbm.deleteCard(id); res.json({ ok: true }); } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
+// ---- First-run setup wizard (no owner required until setup is complete) ----
+app.post('/api/setup', async (req, res) => {
+  if (setupComplete()) return res.status(403).json({ error: 'This board is already set up.' });
+  const me = roleFor(req);
+  if (!me.email) return res.status(400).json({ error: 'Sign in first so you can be set as the owner.' });
+  const b = req.body || {};
+  try {
+    dbm.addOwner(me.email, 'setup');
+    if (b.board_name) dbm.setSetting('board_name', String(b.board_name).slice(0, 120));
+    if (b.default_theme) dbm.setSetting('default_theme', String(b.default_theme));
+
+    const src = b.source || {};
+    let sheetUrl = null;
+    if (src.kind === 'sheet') {
+      const id = parseSheetId(src.sheet_url);
+      if (!id) return res.status(400).json({ error: 'Enter a Google Sheet link or ID.' });
+      dbm.setSetting('source_sheet_id', id);
+      dbm.setSetting('source_link', `https://docs.google.com/spreadsheets/d/${id}/edit`);
+      dbm.setSetting('source_mode', 'sheets-live');
+    } else if (src.kind === 'create-sheet') {
+      const title = (String(b.board_name || dbm.getSetting('board_name', 'Ops Board')) + ' Data');
+      const made = await sheets.createFormattedSheet(title, allOwnerEmails());
+      dbm.setSetting('source_sheet_id', made.sheetId);
+      dbm.setSetting('source_link', made.url);
+      dbm.setSetting('source_mode', 'sheets-live');
+      sheetUrl = made.url;
+    } else {
+      // 'blank' or 'import' both start from an empty database; import is a follow-up step.
+      dbm.resetDatabaseBoard();
+      dbm.setSetting('source_mode', 'database');
+      dbm.setSetting('source_sheet_id', '');
+      dbm.setSetting('source_link', '');
+    }
+
+    const bk = b.backup || {};
+    if (bk.enabled) {
+      dbm.setSetting('backup_enabled', '1');
+      if (bk.time) dbm.setSetting('backup_time', String(bk.time));
+      if (bk.daily != null) dbm.setSetting('retain_daily', String(parseInt(bk.daily, 10) || 0));
+      if (bk.weekly != null) dbm.setSetting('retain_weekly', String(parseInt(bk.weekly, 10) || 0));
+      if (bk.monthly != null) dbm.setSetting('retain_monthly', String(parseInt(bk.monthly, 10) || 0));
+    }
+
+    dbm.setSetting('setup_complete', '1');
+    res.json({ ok: true, sheet_url: sheetUrl, source_mode: dbm.getSetting('source_mode') });
+  } catch (e) { console.error('setup:', e.message); res.status(500).json({ error: e.message }); }
+});
+
+// ---- Owners (owner-only; at least one must remain) ----
+app.post('/api/owners', async (req, res) => {
+  if (!(await requireOwner(req, res))) return;
+  const email = String((req.body || {}).email || '').trim().toLowerCase();
+  if (!email.includes('@') || email.startsWith('@')) return res.status(400).json({ error: 'Enter a full email address.' });
+  try { dbm.addOwner(email, String((req.body || {}).note || '')); res.json({ ok: true }); } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.post('/api/owners/remove', async (req, res) => {
+  if (!(await requireOwner(req, res))) return;
+  const email = String((req.body || {}).email || '').trim().toLowerCase();
+  if (!email) return res.status(400).json({ error: 'email required' });
+  if (!dbm.isOwner(email)) return res.status(400).json({ error: 'That address is not an in-app owner (env owners are set in config).' });
+  if (dbm.countOwners() <= 1) return res.status(400).json({ error: 'Add another owner before removing the last one.' });
+  try { dbm.removeAccess(email); res.json({ ok: true }); } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
 // ---- Create a data source from scratch (owner) ----
 app.post('/api/source/create-sheet', async (req, res) => {
   if (!(await requireOwner(req, res))) return;
   const title = String((req.body || {}).title || '').trim() || ((dbm.getSetting('board_name', 'Ops Board')) + ' Data');
   try {
-    const { sheetId, url } = await sheets.createFormattedSheet(title, cfg.OWNER_EMAILS);
+    const { sheetId, url } = await sheets.createFormattedSheet(title, allOwnerEmails());
     dbm.setSetting('source_sheet_id', sheetId);
     dbm.setSetting('source_link', url);
     dbm.setSetting('source_mode', 'sheets-live');
@@ -189,8 +275,8 @@ app.get('/api/settings', async (req, res) => {
       default_theme: s.default_theme || 'system',
       has_logo: !!s.logo_path,
     },
-    access: dbm.listAccess(),
-    owners: cfg.OWNER_EMAILS,
+    access: dbm.listGrants(),
+    owners: { env: cfg.OWNER_EMAILS, managed: dbm.listOwners() },
     lanes: dbm.getLanes(),
     lastImport: dbm.lastImport(),
   });
@@ -198,10 +284,15 @@ app.get('/api/settings', async (req, res) => {
 
 app.post('/api/settings', async (req, res) => {
   if (!(await requireOwner(req, res))) return;
-  const allowed = ['board_name', 'source_mode', 'source_sheet_id', 'source_link', 'default_theme'];
   const body = req.body || {};
-  for (const k of allowed) if (k in body) dbm.setSetting(k, String(body[k]));
   if (body.source_mode && !['sheets-live', 'database'].includes(body.source_mode)) return res.status(400).json({ error: 'bad source_mode' });
+  // Accept a full Sheets URL in source_sheet_id; keep the link in sync.
+  if ('source_sheet_id' in body) {
+    const id = parseSheetId(body.source_sheet_id);
+    dbm.setSetting('source_sheet_id', id);
+    if (!('source_link' in body) && id) dbm.setSetting('source_link', `https://docs.google.com/spreadsheets/d/${id}/edit`);
+  }
+  for (const k of ['board_name', 'source_mode', 'source_link', 'default_theme']) if (k in body) dbm.setSetting(k, String(body[k]));
   res.json({ ok: true });
 });
 
@@ -238,7 +329,7 @@ app.post('/api/access', async (req, res) => {
   const note = String((req.body || {}).note || '').trim();
   if (!email || (!email.includes('@'))) return res.status(400).json({ error: 'valid email or @domain required' });
   if (!['editor', 'viewer'].includes(role)) return res.status(400).json({ error: 'role must be editor or viewer' });
-  if (cfg.OWNER_EMAILS.includes(email)) return res.status(400).json({ error: 'owners are set in config, not here' });
+  if (cfg.OWNER_EMAILS.includes(email) || dbm.isOwner(email)) return res.status(400).json({ error: 'That address is already an owner.' });
   try { dbm.upsertAccess(email, role, note); res.json({ ok: true }); } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
@@ -257,7 +348,7 @@ app.post('/api/import', (req, res) => {
     const type = String((req.body || {}).source_type || '').trim();
     try {
       if (type === 'google') {
-        const sheetId = String((req.body || {}).sheet_id || '').trim() || dbm.getSetting('source_sheet_id', '');
+        const sheetId = parseSheetId((req.body || {}).sheet_id) || dbm.getSetting('source_sheet_id', '');
         if (!sheetId) return res.status(400).json({ error: 'no sheet id' });
         const assembled = mapping.assembleBoard(await sheets.loadRaw(sheetId));
         const cards = boardlib.boardToCards(assembled);
@@ -290,11 +381,70 @@ app.post('/api/import', (req, res) => {
   });
 });
 
-// ---- Export / backup (owner): download the SQLite file ----
+// ---- Export / backup (owner): download the live SQLite file ----
 app.get('/api/export', async (req, res) => {
   if (!(await requireOwner(req, res))) return;
   try { dbm.db.pragma('wal_checkpoint(TRUNCATE)'); } catch (e) {}
   res.download(dbm.dbPath, 'opsboard-backup.db');
 });
 
-app.listen(cfg.PORT, () => console.log(`Ops Board listening on :${cfg.PORT} (${dbm.getSetting('source_mode')})`));
+// ---- Scheduled backups + retention (owner) ----
+app.get('/api/backups', async (req, res) => {
+  if (!(await requireOwner(req, res))) return;
+  res.json({
+    enabled: dbm.getSetting('backup_enabled', '0') === '1',
+    time: dbm.getSetting('backup_time', '03:00'),
+    retain: {
+      daily: parseInt(dbm.getSetting('retain_daily', '7'), 10),
+      weekly: parseInt(dbm.getSetting('retain_weekly', '4'), 10),
+      monthly: parseInt(dbm.getSetting('retain_monthly', '6'), 10),
+    },
+    last: dbm.getSetting('last_backup_at', '') || null,
+    backups: backup.listBackups(),
+  });
+});
+
+app.post('/api/backups/settings', async (req, res) => {
+  if (!(await requireOwner(req, res))) return;
+  const b = req.body || {};
+  if ('enabled' in b) dbm.setSetting('backup_enabled', b.enabled ? '1' : '0');
+  if (b.time && /^\d{1,2}:\d{2}$/.test(String(b.time))) dbm.setSetting('backup_time', String(b.time));
+  for (const [k, key] of [['daily', 'retain_daily'], ['weekly', 'retain_weekly'], ['monthly', 'retain_monthly']]) {
+    if (k in b) dbm.setSetting(key, String(Math.max(0, parseInt(b[k], 10) || 0)));
+  }
+  res.json({ ok: true });
+});
+
+app.post('/api/backups/run', async (req, res) => {
+  if (!(await requireOwner(req, res))) return;
+  try { const name = await backup.backupNow(); const r = backup.applyRetention(); res.json({ ok: true, name, retention: r }); }
+  catch (e) { console.error('backup run:', e.message); res.status(500).json({ error: e.message }); }
+});
+
+app.get('/api/backups/download', async (req, res) => {
+  if (!(await requireOwner(req, res))) return;
+  const p = backup.pathFor(String(req.query.name || ''));
+  if (!p) return res.status(404).json({ error: 'no such backup' });
+  res.download(p);
+});
+
+app.post('/api/backups/restore', (req, res) => {
+  uploadDb.single('file')(req, res, async (err) => {
+    if (err) return res.status(400).json({ error: err.code === 'LIMIT_FILE_SIZE' ? 'File too large.' : err.message });
+    if (!(await requireOwner(req, res))) return;
+    if (!req.file) return res.status(400).json({ error: 'no file' });
+    const tmp = path.join(os.tmpdir(), `restore-${Date.now()}.db`);
+    try {
+      fs.writeFileSync(tmp, req.file.buffer);
+      try { await backup.backupNow(); } catch (e) { /* pre-restore safety copy; non-fatal */ }
+      dbm.restoreFromFile(tmp);
+      res.json({ ok: true });
+    } catch (e) { console.error('restore:', e.message); res.status(400).json({ error: e.message }); }
+    finally { try { fs.unlinkSync(tmp); } catch (e) {} }
+  });
+});
+
+app.listen(cfg.PORT, () => {
+  console.log(`Ops Board listening on :${cfg.PORT} (${dbm.getSetting('source_mode')}${setupComplete() ? '' : ', setup needed'})`);
+  backup.start();
+});

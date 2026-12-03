@@ -13,10 +13,20 @@ single container behind a reverse proxy with forward-auth.
 - **Auth:** none built in. Put Google auth in front via your reverse proxy; the app
   reads the signed-in user from a header and maps it to a role.
 
+## First-run setup (v2.2+)
+
+A brand-new install (no data, no `OWNER_EMAILS`) opens a **setup wizard**: the first
+person to sign in through the proxy claims **owner**, names the board, picks a theme,
+chooses a data source (blank DB, import, connect a Google Sheet, or create one), and
+optionally turns on scheduled backups. Existing installs (data present, a configured
+sheet, or `OWNER_EMAILS` set) skip the wizard automatically on upgrade.
+
 ## Roles
 
-- **Owners** (`OWNER_EMAILS`, env) are always editors and the only accounts that can
-  open **Settings** (which contains General, Data source, Access, and Backup).
+- **Owners** are always editors and the only accounts that can open **Settings**
+  (General, Data source, Access, Backups). Owners come from `OWNER_EMAILS` (env,
+  optional) **and/or** are claimed/added in-app (Settings → Access). At least one
+  in-app owner must always remain.
 - **Editors / viewers** are managed in Settings → Access (stored in SQLite). Default
   is viewer. Add a whole domain as `@example.com`. Enforced server-side.
 
@@ -28,11 +38,18 @@ the rest are read-only. Editors can drag whole **sections** to reorder them (per
 
 ## Settings (owner-only, in-app)
 
-- **General:** board name, logo upload (png/jpg/svg/webp, ≤1 MB), default theme.
-- **Data source:** mode, Google Sheet ID, data-source link, and (database mode) import
-  from Google Sheet / Excel / CSV. Import replaces the DB data.
-- **Access:** add/remove editors & viewers.
-- **Backup:** download the SQLite file (`/api/export`).
+- **General:** board name, logo upload (png/jpg/svg/webp, ≤1 MB — also the browser tab
+  favicon; without a logo the favicon is an auto-generated accent-colored badge), default theme.
+- **Data source:** a single chooser to set/switch the source — Database (blank), Database
+  (import from Google Sheet link/ID, Excel, or CSV), connect an existing Google Sheet, or
+  create a new one. Import replaces the DB data. Accepts a full Sheets URL or a bare ID.
+- **Access:** manage owners (add/remove in-app owners) and editors/viewers.
+- **Backups:** scheduled daily backups with a daily/weekly/monthly (GFS) retention policy,
+  "Back up now", a list of on-disk backups with download, restore from a backup file
+  (a safety backup is taken first), and export the current DB. Backups live in
+  `DATA_DIR/backups/` (on the mounted volume).
+
+Themes include two BFE Automotive brand themes (**BFE Light**, **BFE Dark**).
 
 ## Local development (your PC)
 
