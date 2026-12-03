@@ -121,6 +121,61 @@ app.post('/api/lanes/order', async (req, res) => {
   try { dbm.setLaneOrder(order); res.json({ ok: true }); } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
+// ---- Card CRUD (editor, database mode only) ----
+const KNOWN_LANES = ['pipeline', 'followups', 'shipments', 'orders', 'admin'];
+function dbMode() { return dbm.getSetting('source_mode') === 'database'; }
+
+app.post('/api/cards', async (req, res) => {
+  if (!(await requireEditor(req, res))) return;
+  if (!dbMode()) return res.status(400).json({ error: 'Switch to Database mode to add cards here (Sheets-live edits go in the sheet).' });
+  const b = req.body || {}; const lane = String(b.lane || '');
+  if (!KNOWN_LANES.includes(lane)) return res.status(400).json({ error: 'bad lane' });
+  let stage = String(b.stage || '');
+  if (lane === 'pipeline') stage = PIPELINE_STAGES.includes(stage) ? stage : 'Planned';
+  else if (lane === 'followups') stage = FOLLOWUP_STAGES.includes(stage) ? stage : 'Waiting';
+  else stage = '';
+  const data = (b.data && typeof b.data === 'object') ? b.data : {};
+  try { const id = dbm.insertCard({ lane, code: String(b.code || ''), stage, data: JSON.stringify(data) }); res.json({ ok: true, id }); }
+  catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.post('/api/cards/update', async (req, res) => {
+  if (!(await requireEditor(req, res))) return;
+  if (!dbMode()) return res.status(400).json({ error: 'Switch to Database mode to edit cards here.' });
+  const b = req.body || {}; const id = Number(b.id); if (!id) return res.status(400).json({ error: 'id required' });
+  const fields = {};
+  if ('code' in b) fields.code = String(b.code || '');
+  if ('stage' in b) fields.stage = String(b.stage || '');
+  if ('data' in b && typeof b.data === 'object') fields.data = JSON.stringify(b.data);
+  try { dbm.updateCard(id, fields); res.json({ ok: true }); } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.post('/api/cards/delete', async (req, res) => {
+  if (!(await requireEditor(req, res))) return;
+  if (!dbMode()) return res.status(400).json({ error: 'Switch to Database mode to delete cards here.' });
+  const id = Number((req.body || {}).id); if (!id) return res.status(400).json({ error: 'id required' });
+  try { dbm.deleteCard(id); res.json({ ok: true }); } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// ---- Create a data source from scratch (owner) ----
+app.post('/api/source/create-sheet', async (req, res) => {
+  if (!(await requireOwner(req, res))) return;
+  const title = String((req.body || {}).title || '').trim() || ((dbm.getSetting('board_name', 'Ops Board')) + ' Data');
+  try {
+    const { sheetId, url } = await sheets.createFormattedSheet(title, cfg.OWNER_EMAILS);
+    dbm.setSetting('source_sheet_id', sheetId);
+    dbm.setSetting('source_link', url);
+    dbm.setSetting('source_mode', 'sheets-live');
+    res.json({ ok: true, url });
+  } catch (e) { console.error('create-sheet:', e.message); res.status(500).json({ error: e.message }); }
+});
+
+app.post('/api/source/create-db', async (req, res) => {
+  if (!(await requireOwner(req, res))) return;
+  try { dbm.resetDatabaseBoard(); dbm.setSetting('source_mode', 'database'); res.json({ ok: true }); }
+  catch (e) { res.status(500).json({ error: e.message }); }
+});
+
 // ---- Settings (owner) ----
 app.get('/api/settings', async (req, res) => {
   if (!(await requireOwner(req, res))) return;
