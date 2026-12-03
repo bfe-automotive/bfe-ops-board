@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Ops Board</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="topbar">
+    <button class="brand" id="brand" type="button" title="Reload">
+      <span id="logo-slot"></span>
+      <div class="title-wrap">
+        <h1 id="board-name">Ops Board</h1>
+        <div class="sub" id="sub"></div>
+      </div>
+    </button>
+    <div class="actions">
+      <span id="who" class="who"></span>
+      <select class="sel" id="theme" title="Theme"></select>
+      <button class="btn" id="settings-btn" type="button" hidden>Settings</button>
+      <button class="btn" id="refresh" type="button">Refresh</button>
+    </div>
+  </div>
+
+  <div id="error" class="banner" hidden></div>
+  <div id="sections"></div>
+  <div class="foot" id="foot"></div>
+
+  <div id="settings-overlay" class="overlay" hidden></div>
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/Sortable/1.15.6/Sortable.min.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
