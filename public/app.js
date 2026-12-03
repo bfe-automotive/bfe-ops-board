@@ -4,7 +4,15 @@ const el = (t, c, h) => { const e = document.createElement(t); if (c) e.classNam
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, (m) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[m]));
 const initials = (s) => esc(s).replace(/[^A-Za-z0-9 ].*/, '').trim().split(/\s+/).slice(0, 3).map((w) => w[0] || '').join('').toUpperCase() || 'OB';
 
-const THEMES = [['system', 'System'], ['light', 'Light'], ['dark', 'Dark'], ['slate', 'Slate'], ['midnight', 'Midnight'], ['solarized', 'Solarized']];
+const THEMES = [['system', 'System'], ['light', 'Light'], ['dark', 'Dark'], ['slate', 'Slate'], ['midnight', 'Midnight'], ['solarized', 'Solarized'], ['bfe-light', 'BFE Light'], ['bfe-dark', 'BFE Dark']];
+const LANE_FIELDS = {
+  pipeline: [['code', 'Code'], ['name', 'Name'], ['note', 'Status / note']],
+  followups: [['company', 'Company / contact'], ['re', 'Re'], ['status', 'Status'], ['next', 'Next action'], ['updated', 'Last update']],
+  shipments: [['item', 'Item'], ['source', 'Source'], ['detail', 'Detail'], ['status', 'Status'], ['updated', 'Updated']],
+  orders: [['order', 'Order'], ['customer', 'Customer'], ['items', 'Items'], ['status', 'Status'], ['placed', 'Placed']],
+  admin: [['item', 'Item'], ['detail', 'Detail'], ['status', 'Status'], ['updated', 'Updated']],
+};
+const LANE_STAGE = { pipeline: 'pipeline', followups: 'followup' };
 const STAGE_DOT = { 'Planned': 'var(--faint)', 'In Development': 'var(--accent)', 'Live': 'var(--good)' };
 
 function toneFor(text) {
@@ -18,6 +26,7 @@ const pill = (text, tone) => text ? `<span class="pill ${tone || toneFor(text)}"
 
 let BOARD = null;
 const canEdit = () => BOARD && BOARD.role === 'editor';
+const dbEdit = () => canEdit() && BOARD.settings && BOARD.settings.source_mode === 'database';
 
 function showError(m) { const b = document.getElementById('error'); b.textContent = m || ''; b.hidden = !m; }
 
@@ -78,6 +87,7 @@ function sectionShell(lane) {
   const head = el('div', 'section-head');
   if (canEdit()) head.appendChild(el('span', 'grip', '&#8942;&#8942;'));
   head.appendChild(el('h2', null, esc(lane.title)));
+  if (dbEdit()) { const add = el('button', 'addbtn', '+ Add'); add.addEventListener('click', () => openCardEditor(lane.key, null)); head.appendChild(add); }
   sec.appendChild(head);
   return { sec, head };
 }
@@ -99,12 +109,14 @@ function makeSortable(list, group, moveUrl) {
 function pipeCard(p) {
   const c = el('div', 'card' + (canEdit() ? ' draggable' : '')); c.dataset.id = p.id;
   c.innerHTML = `<div class="code">${esc(p.code)}</div><div class="nm">${esc(p.name)}</div>` + (p.note ? `<div class="nt">${esc(p.note)}</div>` : '');
+  if (dbEdit()) c.appendChild(actionsEl('pipeline', p));
   return c;
 }
 function followRow(f) {
   const r = el('div', 'card' + (canEdit() ? ' draggable' : '')); r.dataset.id = f.id;
   const meta = [f.next, f.updated ? ('Updated ' + f.updated) : ''].filter(Boolean).join(' · ');
   r.innerHTML = `<div class="nm">${esc(f.company)}</div>` + (f.re ? `<div class="nt">${esc(f.re)}</div>` : '') + (meta ? `<div class="nt">${esc(meta)}</div>` : '') + pill(f.status);
+  if (dbEdit()) r.appendChild(actionsEl('followups', f));
   return r;
 }
 function readRow(initial, title, subtitle, meta, status) {
@@ -115,7 +127,7 @@ function readRow(initial, title, subtitle, meta, status) {
 
 function renderLanePipeline(sec) {
   sec.querySelector('.section-head').insertBefore(el('span', 'c', BOARD.pipeline.length + ''), sec.querySelector('.section-head .hint'));
-  if (canEdit()) sec.querySelector('.section-head').appendChild(el('span', 'hint', 'drag cards between stages'));
+  if (canEdit() && !dbEdit()) sec.querySelector('.section-head').appendChild(el('span', 'hint', 'drag cards between stages'));
   const cols = el('div', 'cols c3');
   BOARD.stages.pipeline.forEach((stage) => {
     const items = BOARD.pipeline.filter((p) => (STAGE_DOT[p.stage] ? p.stage : 'In Development') === stage);
@@ -129,7 +141,7 @@ function renderLanePipeline(sec) {
   sec.appendChild(cols);
 }
 function renderLaneFollowups(sec) {
-  if (canEdit()) sec.querySelector('.section-head').appendChild(el('span', 'hint', 'drag to close'));
+  if (canEdit() && !dbEdit()) sec.querySelector('.section-head').appendChild(el('span', 'hint', 'drag to close'));
   const cols = el('div', 'cols c2');
   BOARD.stages.followup.forEach((stage) => {
     const box = el('div', 'col'); box.innerHTML = `<div class="col-head">${esc(stage)}<span class="c">${BOARD.followups.filter((f) => f.stage === stage).length}</span></div>`;
@@ -144,9 +156,14 @@ function renderLaneRead(sec, key) {
   const wrap = el('div', 'cards');
   const data = BOARD[key] || [];
   if (!data.length) { wrap.appendChild(el('div', 'empty', key === 'orders' ? '<div class="big">All caught up</div>Nothing to pack.' : 'Nothing here.')); sec.appendChild(wrap); return; }
-  if (key === 'shipments') data.forEach((s) => wrap.appendChild(readRow(initials(s.source || s.item), s.item, s.detail, s.updated ? ('Updated ' + s.updated) : '', s.status)));
-  else if (key === 'orders') data.forEach((o) => wrap.appendChild(readRow('#', o.order, (o.customer ? o.customer + ' · ' : '') + o.items, o.placed, o.status)));
-  else data.forEach((a) => wrap.appendChild(readRow(initials(a.item), a.item, a.detail, a.updated ? ('Updated ' + a.updated) : '', a.status)));
+  data.forEach((item) => {
+    let r;
+    if (key === 'shipments') r = readRow(initials(item.source || item.item), item.item, item.detail, item.updated ? ('Updated ' + item.updated) : '', item.status);
+    else if (key === 'orders') r = readRow('#', item.order, (item.customer ? item.customer + ' · ' : '') + item.items, item.placed, item.status);
+    else r = readRow(initials(item.item), item.item, item.detail, item.updated ? ('Updated ' + item.updated) : '', item.status);
+    if (dbEdit()) r.querySelector('.body').appendChild(actionsEl(key, item));
+    wrap.appendChild(r);
+  });
   sec.appendChild(wrap);
 }
 
@@ -169,6 +186,48 @@ function renderSections() {
       },
     });
   }
+}
+
+// ---- card CRUD (database mode) ----
+function actionsEl(lane, card) {
+  const w = el('div', 'card-actions');
+  const ed = el('button', 'mini', 'Edit'); ed.addEventListener('click', (e) => { e.stopPropagation(); openCardEditor(lane, card); });
+  const dl = el('button', 'mini danger', 'Delete'); dl.addEventListener('click', (e) => { e.stopPropagation(); doDeleteCard(card.id); });
+  w.appendChild(ed); w.appendChild(dl); return w;
+}
+function doDeleteCard(id) {
+  if (!confirm('Delete this card?')) return;
+  api('api/cards/delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id }) })
+    .then(() => load()).catch((e) => showError('Delete failed: ' + e.message));
+}
+function openCardEditor(lane, card) {
+  const ov = el('div', 'overlay');
+  const fields = LANE_FIELDS[lane] || [];
+  const stageList = LANE_STAGE[lane] ? (BOARD.stages[LANE_STAGE[lane]] || []) : null;
+  const val = (k) => esc((card && card[k] != null) ? card[k] : '');
+  const inputs = fields.map(([k, label]) => `<div class="field"><label>${esc(label)}</label><input data-k="${k}" value="${val(k)}"></div>`).join('');
+  const stageSel = stageList ? `<div class="field"><label>Stage</label><select data-stage>${stageList.map((s) => `<option${(card && card.stage === s) ? ' selected' : ''}>${esc(s)}</option>`).join('')}</select></div>` : '';
+  ov.innerHTML = `<div class="modal"><div class="modal-head"><h2>${card ? 'Edit' : 'Add'} ${esc(lane)} card</h2><button class="x" data-close>&#10005;</button></div>
+    <div class="pane active">${inputs}${stageSel}
+    <div class="rowline"><button class="pbtn" data-save>${card ? 'Save' : 'Add'}</button><button class="pbtn ghost" data-close>Cancel</button></div></div></div>`;
+  document.body.appendChild(ov);
+  const close = () => ov.remove();
+  ov.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', close));
+  ov.addEventListener('click', (e) => { if (e.target === ov) close(); });
+  ov.querySelector('[data-save]').addEventListener('click', async () => {
+    const vals = {}; ov.querySelectorAll('[data-k]').forEach((i) => { vals[i.dataset.k] = i.value.trim(); });
+    const stage = stageList ? ov.querySelector('[data-stage]').value : '';
+    let data;
+    if (lane === 'pipeline') data = { name: vals.name || '', note: vals.note || '' };
+    else if (lane === 'followups') data = { company: vals.company || '', re: vals.re || '', status: vals.status || '', next: vals.next || '', updated: vals.updated || '' };
+    else { data = {}; fields.forEach(([k]) => { data[k] = vals[k] || ''; }); }
+    const payload = { lane, code: lane === 'pipeline' ? (vals.code || '') : '', stage, data };
+    try {
+      if (card) await api('api/cards/update', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: card.id, ...payload }) });
+      else await api('api/cards', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+      close(); load();
+    } catch (e) { showError('Save failed: ' + e.message); }
+  });
 }
 
 // ---- settings modal ----
@@ -208,6 +267,13 @@ async function openSettings() {
       <div class="field"><label>Google Sheet ID</label><input id="f-sheet" value="${esc(s.source_sheet_id)}"></div>
       <div class="field"><label>Data-source link</label><input id="f-link" value="${esc(s.source_link)}"><div class="hint">Where the "data source" label points.</div></div>
       <div class="rowline"><button class="pbtn" id="save-source" type="button">Save</button></div>
+      <div class="field"><label>Start from scratch</label>
+        <div class="rowline">
+          <button class="pbtn" id="create-sheet" type="button">Create Google Sheet</button>
+          <button class="pbtn ghost" id="create-db" type="button">Start fresh database</button>
+        </div>
+        <div class="hint">Create Google Sheet makes a new formatted spreadsheet (shared to owners) and switches to Sheets-live. Start fresh database switches to an empty Database you fill in on the board with + Add.</div>
+      </div>
       <div class="field"><label>Import into the database</label>
         <div class="rowline">
           <select id="imp-type"><option value="google">Google Sheet</option><option value="xlsx">Excel (.xlsx)</option><option value="csv">CSV (one lane)</option></select>
@@ -273,6 +339,14 @@ async function openSettings() {
   ov.querySelectorAll('#acc-list .x').forEach((b) => b.addEventListener('click', async () => {
     try { await api('api/access/remove', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: b.dataset.email }) }); openSettings(); } catch (e) { showError('Remove failed: ' + e.message); }
   }));
+  ov.querySelector('#create-sheet').addEventListener('click', async () => {
+    if (!confirm('Create a new formatted Google Sheet (shared to owners) and use it as the source?')) return;
+    try { const r = await api('api/source/create-sheet', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }); alertLine('Sheet created & set as source.'); window.open(r.url, '_blank'); close(); } catch (e) { showError('Create failed: ' + e.message); }
+  });
+  ov.querySelector('#create-db').addEventListener('click', async () => {
+    if (!confirm('Start a fresh empty database and switch to Database mode? Existing database cards are cleared.')) return;
+    try { await api('api/source/create-db', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }); close(); } catch (e) { showError('Create failed: ' + e.message); }
+  });
   ov.querySelector('#do-export').addEventListener('click', () => { window.location.href = 'api/export'; });
 }
 
