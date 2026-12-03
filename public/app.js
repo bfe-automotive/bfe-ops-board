@@ -25,15 +25,34 @@ function toneFor(text) {
 const pill = (text, tone) => text ? `<span class="pill ${tone || toneFor(text)}">${esc(text)}</span>` : '';
 
 let BOARD = null;
+let WIZARD_OPEN = false;
 const canEdit = () => BOARD && BOARD.role === 'editor';
 const dbEdit = () => canEdit() && BOARD.settings && BOARD.settings.source_mode === 'database';
 
 function showError(m) { const b = document.getElementById('error'); b.textContent = m || ''; b.hidden = !m; }
+function alertLine(m) { const b = document.getElementById('error'); b.style.color = 'var(--good)'; b.textContent = m; b.hidden = false; setTimeout(() => { b.style.color = ''; b.hidden = true; }, 4000); }
+function fmtBytes(n) { if (n < 1024) return n + ' B'; if (n < 1048576) return (n / 1024).toFixed(0) + ' KB'; return (n / 1048576).toFixed(1) + ' MB'; }
 
 async function api(url, opts) {
   const r = await fetch(url, opts);
   if (!r.ok) { let d = ''; try { d = (await r.json()).error || ''; } catch (e) {} throw new Error(d || ('HTTP ' + r.status)); }
   return r.json();
+}
+
+// ---- favicon: uploaded logo, else an accent-colored initials badge ----
+function setFavicon(s) {
+  s = s || {};
+  const link = document.getElementById('favicon');
+  const apple = document.getElementById('favicon-apple');
+  if (!link) return;
+  if (s.logo_url) { const href = s.logo_url + '?v=' + Date.now(); link.href = href; if (apple) apple.href = href; return; }
+  const cs = getComputedStyle(document.documentElement);
+  const a = (cs.getPropertyValue('--accent') || '#4f46e5').trim();
+  const b = (cs.getPropertyValue('--accent-2') || '#0ea5a3').trim();
+  const txt = initials(s.board_name || 'Ops Board');
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${a}"/><stop offset="1" stop-color="${b}"/></linearGradient></defs><rect width="64" height="64" rx="14" fill="url(#g)"/><text x="32" y="33" dy=".35em" text-anchor="middle" font-family="'Space Grotesk',Arial,sans-serif" font-weight="700" font-size="${txt.length > 2 ? 22 : 30}" fill="#ffffff">${esc(txt)}</text></svg>`;
+  const href = 'data:image/svg+xml,' + encodeURIComponent(svg);
+  link.href = href; if (apple) apple.href = href;
 }
 
 // ---- theme ----
@@ -42,6 +61,7 @@ function applyTheme(name) {
   if (!name || name === 'system') root.removeAttribute('data-theme');
   else root.setAttribute('data-theme', name);
   try { localStorage.setItem('ob-theme', name); } catch (e) {}
+  if (BOARD && BOARD.settings) setFavicon(BOARD.settings);
 }
 function initThemeSelect(defaultTheme) {
   const sel = document.getElementById('theme');
@@ -56,8 +76,12 @@ function initThemeSelect(defaultTheme) {
 
 // ---- load / render ----
 async function load() {
-  try { BOARD = await api('api/board'); showError(''); render(); }
-  catch (e) { showError('Could not load the board: ' + e.message); }
+  if (WIZARD_OPEN) return;
+  try {
+    BOARD = await api('api/board'); showError('');
+    if (BOARD.setup_needed) { renderWizard(BOARD); return; }
+    render();
+  } catch (e) { showError('Could not load the board: ' + e.message); }
 }
 
 function render() {
@@ -76,6 +100,7 @@ function render() {
   document.getElementById('who').textContent = BOARD.user ? (BOARD.user + (canEdit() ? '' : ' · view only')) : (canEdit() ? '' : 'view only');
   document.getElementById('settings-btn').hidden = !BOARD.owner;
   initThemeSelect(s.default_theme);
+  setFavicon(s);
   renderSections();
   document.getElementById('foot').innerHTML = canEdit()
     ? 'Changes you make here are saved to the data source.'
@@ -230,16 +255,89 @@ function openCardEditor(lane, card) {
   });
 }
 
+// ---- first-run setup wizard ----
+const SOURCE_RADIOS = `
+  <label class="radio"><input type="radio" name="src" value="blank" checked> <span><b>Database</b> — start blank, add cards on the board</span></label>
+  <label class="radio"><input type="radio" name="src" value="import"> <span><b>Database</b> — import data (Google Sheet, Excel, or CSV)</span></label>
+  <label class="radio"><input type="radio" name="src" value="sheet"> <span><b>Google Sheet</b> — connect an existing sheet</span></label>
+  <label class="radio"><input type="radio" name="src" value="create"> <span><b>Google Sheet</b> — create a new one for me</span></label>`;
+
+function renderWizard(info) {
+  WIZARD_OPEN = true;
+  const ov = document.getElementById('settings-overlay');
+  ov.hidden = false;
+  if (!info.user) {
+    ov.innerHTML = '<div class="modal"><div class="modal-head"><h2>Set up this board</h2></div><div class="note">Sign in through your proxy first — the first person to sign in becomes the owner.</div></div>';
+    return;
+  }
+  const themeOpts = THEMES.map(([v, l]) => `<option value="${v}"${v === 'system' ? ' selected' : ''}>${l}</option>`).join('');
+  ov.innerHTML = `
+  <div class="modal">
+    <div class="modal-head"><h2>Welcome — set up your board</h2></div>
+    <div class="pane active">
+      <div class="note">Signed in as <b>${esc(info.user)}</b>. Finishing makes you the owner.</div>
+      <div class="field"><label>Board name</label><input id="w-name" value="Ops Board"></div>
+      <div class="field"><label>Theme</label><select id="w-theme">${themeOpts}</select></div>
+      <div class="field"><label>Data source</label><div class="radios">${SOURCE_RADIOS}</div></div>
+      <div class="field" data-when="sheet" hidden><label>Google Sheet link or ID</label><input id="w-sheet" placeholder="https://docs.google.com/spreadsheets/d/…"></div>
+      <div class="note" data-when="import" hidden>You'll choose the file or sheet to import right after finishing.</div>
+      <div class="field"><label class="chk"><input type="checkbox" id="w-bk" checked> Enable daily database backups (recommended)</label></div>
+      <div class="rowline"><button class="pbtn" id="w-finish">Finish setup</button></div>
+    </div>
+  </div>`;
+  const revealer = () => {
+    const v = ov.querySelector('input[name=src]:checked').value;
+    ov.querySelectorAll('[data-when]').forEach((n) => { n.hidden = n.dataset.when !== v; });
+  };
+  ov.querySelectorAll('input[name=src]').forEach((r) => r.addEventListener('change', revealer)); revealer();
+  ov.querySelector('#w-theme').addEventListener('change', (e) => applyTheme(e.target.value));
+  ov.querySelector('#w-finish').addEventListener('click', async () => {
+    const kindSel = ov.querySelector('input[name=src]:checked').value;
+    const kind = kindSel === 'create' ? 'create-sheet' : kindSel;
+    const payload = {
+      board_name: ov.querySelector('#w-name').value.trim() || 'Ops Board',
+      default_theme: ov.querySelector('#w-theme').value,
+      source: { kind, sheet_url: (ov.querySelector('#w-sheet') || {}).value || '' },
+      backup: ov.querySelector('#w-bk').checked ? { enabled: true } : {},
+    };
+    if (kind === 'sheet' && !payload.source.sheet_url.trim()) { showError('Enter a Google Sheet link or ID.'); return; }
+    try {
+      const r = await api('api/setup', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+      WIZARD_OPEN = false; ov.hidden = true; ov.innerHTML = '';
+      if (r.sheet_url) { alertLine('New Google Sheet created & connected.'); window.open(r.sheet_url, '_blank'); }
+      await load();
+      if (kindSel === 'import') { alertLine('Board ready — now pick what to import.'); openSettings('source'); }
+    } catch (e) { showError('Setup failed: ' + e.message); }
+  });
+}
+
 // ---- settings modal ----
-async function openSettings() {
+async function openSettings(focusPane) {
   const ov = document.getElementById('settings-overlay');
   ov.hidden = false; ov.innerHTML = '<div class="modal"><div class="note">Loading…</div></div>';
-  let data;
-  try { data = await api('api/settings'); } catch (e) { ov.innerHTML = `<div class="modal"><div class="note">Couldn't load settings: ${esc(e.message)}</div></div>`; return; }
+  let data, bk;
+  try { [data, bk] = await Promise.all([api('api/settings'), api('api/backups')]); }
+  catch (e) { ov.innerHTML = `<div class="modal"><div class="note">Couldn't load settings: ${esc(e.message)}</div></div>`; return; }
   const s = data.settings;
-  const accList = (data.access || []).map((a) => `<div class="acc-row"><span class="em">${esc(a.email)}</span><span class="rl ${a.role === 'editor' ? 'editor' : 'viewer'}">${esc(a.role)}</span><button class="x" data-email="${esc(a.email)}">&#10005;</button></div>`).join('') || '<div class="note">No one added yet. Everyone who can sign in is a viewer by default.</div>';
   const themeOpts = THEMES.map(([v, l]) => `<option value="${v}"${v === s.default_theme ? ' selected' : ''}>${l}</option>`).join('');
   const li = data.lastImport;
+
+  // owners + grants
+  const envOwners = (data.owners && data.owners.env) || [];
+  const managed = (data.owners && data.owners.managed) || [];
+  const ownersHtml =
+    envOwners.map((e) => `<div class="acc-row"><span class="em">${esc(e)}</span><span class="rl owner">owner · config</span></div>`).join('') +
+    managed.map((o) => `<div class="acc-row"><span class="em">${esc(o.email)}</span><span class="rl owner">owner</span><button class="x" data-owner="${esc(o.email)}" title="Remove owner">&#10005;</button></div>`).join('');
+  const grantsHtml = (data.access || []).map((a) => `<div class="acc-row"><span class="em">${esc(a.email)}</span><span class="rl ${a.role === 'editor' ? 'editor' : 'viewer'}">${esc(a.role)}</span><button class="x" data-email="${esc(a.email)}" title="Remove">&#10005;</button></div>`).join('') || '<div class="note">No one added yet. Everyone who can sign in is a viewer by default.</div>';
+
+  const srcSummary = s.source_mode === 'database'
+    ? 'Database (SQLite on this server)'
+    : ('Google Sheet' + (s.source_link ? ` · <a href="${esc(s.source_link)}" target="_blank" rel="noopener">open</a>` : ''));
+
+  const backupsHtml = (bk.backups || []).length
+    ? bk.backups.map((b) => `<div class="acc-row"><span class="em">${esc(b.name)}</span><span class="note">${fmtBytes(b.size)} · ${esc(new Date(b.mtime).toLocaleString())}</span><button class="mini" data-dl="${esc(b.name)}">Download</button></div>`).join('')
+    : '<div class="note">No backups yet.</div>';
+
   ov.innerHTML = `
   <div class="modal">
     <div class="modal-head"><h2>Settings</h2><button class="x" id="set-close">&#10005;</button></div>
@@ -247,63 +345,82 @@ async function openSettings() {
       <button class="tab active" data-pane="general">General</button>
       <button class="tab" data-pane="source">Data source</button>
       <button class="tab" data-pane="access">Access</button>
-      <button class="tab" data-pane="backup">Backup</button>
+      <button class="tab" data-pane="backup">Backups</button>
     </div>
+
     <div class="pane active" data-pane="general">
       <div class="field"><label>Board name</label><input id="f-name" value="${esc(s.board_name)}"></div>
       <div class="field"><label>Default theme</label><select id="f-theme">${themeOpts}</select></div>
       <div class="field"><label>Logo ${s.has_logo ? '(set)' : ''}</label>
         <div class="rowline"><input type="file" id="f-logo" accept="image/png,image/jpeg,image/svg+xml,image/webp">
         <button class="pbtn ghost" id="logo-remove" type="button">Remove</button></div>
-        <div class="hint">png / jpg / svg / webp, max 1 MB.</div>
+        <div class="hint">png / jpg / svg / webp, max 1 MB. Also used as the browser tab icon.</div>
       </div>
       <div class="rowline"><button class="pbtn" id="save-general" type="button">Save</button></div>
     </div>
+
     <div class="pane" data-pane="source">
-      <div class="field"><label>Mode</label><select id="f-mode">
-        <option value="sheets-live"${s.source_mode === 'sheets-live' ? ' selected' : ''}>Sheets-live (read/write the Google Sheet)</option>
-        <option value="database"${s.source_mode === 'database' ? ' selected' : ''}>Database (import into SQLite)</option>
-      </select></div>
-      <div class="field"><label>Google Sheet ID</label><input id="f-sheet" value="${esc(s.source_sheet_id)}"></div>
-      <div class="field"><label>Data-source link</label><input id="f-link" value="${esc(s.source_link)}"><div class="hint">Where the "data source" label points.</div></div>
-      <div class="rowline"><button class="pbtn" id="save-source" type="button">Save</button></div>
-      <div class="field"><label>Start from scratch</label>
-        <div class="rowline">
-          <button class="pbtn" id="create-sheet" type="button">Create Google Sheet</button>
-          <button class="pbtn ghost" id="create-db" type="button">Start fresh database</button>
-        </div>
-        <div class="hint">Create Google Sheet makes a new formatted spreadsheet (shared to owners) and switches to Sheets-live. Start fresh database switches to an empty Database you fill in on the board with + Add.</div>
-      </div>
-      <div class="field"><label>Import into the database</label>
+      <div class="note">Current source: <b>${srcSummary}</b></div>
+      <div class="field"><label>Set or switch the data source</label><div class="radios">${SOURCE_RADIOS}</div></div>
+      <div class="field" data-when="sheet" hidden><label>Google Sheet link or ID</label><input id="src-sheet" value="${esc(s.source_sheet_id)}" placeholder="https://docs.google.com/spreadsheets/d/…"></div>
+      <div class="field" data-when="import" hidden><label>Import source (replaces all database data)</label>
         <div class="rowline">
           <select id="imp-type"><option value="google">Google Sheet</option><option value="xlsx">Excel (.xlsx)</option><option value="csv">CSV (one lane)</option></select>
+          <input id="imp-sheet" placeholder="Sheet link / ID (blank = current)" style="flex:1;min-width:150px;background:var(--surface-2);border:1px solid var(--border);border-radius:9px;padding:9px 11px;color:var(--fg)">
           <select id="imp-lane" hidden><option value="pipeline">pipeline</option><option value="followups">followups</option><option value="shipments">shipments</option><option value="orders">orders</option><option value="admin">admin</option></select>
           <input type="file" id="imp-file" hidden accept=".xlsx,.csv">
-          <button class="pbtn" id="do-import" type="button">Import</button>
         </div>
-        <div class="hint">${li ? 'Last import: ' + esc(li.source_type) + ' · ' + esc(new Date(li.ran_at).toLocaleString()) + ' · ' + li.row_count + ' rows' : 'No imports yet.'} Import replaces current database data.</div>
+        <div class="hint">${li ? 'Last import: ' + esc(li.source_type) + ' · ' + esc(new Date(li.ran_at).toLocaleString()) + ' · ' + li.row_count + ' rows.' : 'No imports yet.'}</div>
+      </div>
+      <div class="rowline"><button class="pbtn" id="src-apply" type="button">Apply</button></div>
+    </div>
+
+    <div class="pane" data-pane="access">
+      <div class="field"><label>Owners</label>
+        <div id="own-list">${ownersHtml || '<div class="note">No owners yet.</div>'}</div>
+        <div class="rowline"><input id="own-email" placeholder="owner@example.com" style="flex:1;min-width:160px;background:var(--surface-2);border:1px solid var(--border);border-radius:9px;padding:9px 11px;color:var(--fg)"><button class="pbtn" id="own-add" type="button">Add owner</button></div>
+        <div class="hint">Owners can change settings, access, and backups. "config" owners come from the deploy environment.</div>
+      </div>
+      <div class="field"><label>Editors &amp; viewers</label>
+        <div class="note">Editors can change the board; everyone else who can sign in is a viewer.</div>
+        <div id="acc-list">${grantsHtml}</div>
+        <div class="rowline"><input id="acc-email" placeholder="email@example.com or @domain.com" style="flex:1;min-width:160px;background:var(--surface-2);border:1px solid var(--border);border-radius:9px;padding:9px 11px;color:var(--fg)"><select id="acc-role"><option value="viewer">viewer</option><option value="editor">editor</option></select><button class="pbtn" id="acc-add" type="button">Add</button></div>
       </div>
     </div>
-    <div class="pane" data-pane="access">
-      <div class="note">Editors can change the board; everyone else who can sign in is a viewer. Owners (set in config): ${esc((data.owners || []).join(', ') || 'none')}.</div>
-      <div id="acc-list">${accList}</div>
-      <div class="rowline"><input id="acc-email" placeholder="email@example.com or @domain.com" style="flex:1;min-width:160px;background:var(--surface-2);border:1px solid var(--border);border-radius:9px;padding:9px 11px;color:var(--fg)"><select id="acc-role"><option value="viewer">viewer</option><option value="editor">editor</option></select><button class="pbtn" id="acc-add" type="button">Add</button></div>
-    </div>
+
     <div class="pane" data-pane="backup">
-      <div class="note">Download a backup of the SQLite database (settings, access, and — in database mode — all card data).</div>
-      <div class="rowline"><button class="pbtn" id="do-export" type="button">Download backup (.db)</button></div>
+      <div class="field"><label class="chk"><input type="checkbox" id="bk-enabled"${bk.enabled ? ' checked' : ''}> Enable scheduled daily backups</label></div>
+      <div class="rowline">
+        <div class="field"><label>Daily at</label><input id="bk-time" type="time" value="${esc(bk.time || '03:00')}"></div>
+        <div class="field"><label>Keep daily</label><input id="bk-daily" type="number" min="0" value="${bk.retain.daily}"></div>
+        <div class="field"><label>Keep weekly</label><input id="bk-weekly" type="number" min="0" value="${bk.retain.weekly}"></div>
+        <div class="field"><label>Keep monthly</label><input id="bk-monthly" type="number" min="0" value="${bk.retain.monthly}"></div>
+      </div>
+      <div class="rowline"><button class="pbtn" id="bk-save" type="button">Save schedule</button><button class="pbtn ghost" id="bk-now" type="button">Back up now</button></div>
+      <div class="field"><label>Backups on disk</label><div id="bk-list">${backupsHtml}</div>
+        <div class="hint">${bk.last ? 'Last backup: ' + esc(new Date(bk.last).toLocaleString()) : 'No automatic backup yet.'} Stored under the data volume (/data/backups).</div>
+      </div>
+      <div class="field"><label>Restore</label>
+        <div class="rowline"><input type="file" id="bk-file" accept=".db"><button class="pbtn danger" id="bk-restore" type="button">Restore from file</button></div>
+        <div class="hint">Replaces ALL current data with the uploaded backup. A safety backup is taken first.</div>
+      </div>
+      <div class="field"><label>Export</label><div class="rowline"><button class="pbtn ghost" id="do-export" type="button">Download current database (.db)</button></div></div>
     </div>
   </div>`;
 
   // tab switching
-  ov.querySelectorAll('.tab').forEach((t) => t.addEventListener('click', () => {
-    ov.querySelectorAll('.tab').forEach((x) => x.classList.toggle('active', x === t));
+  const tabs = ov.querySelectorAll('.tab');
+  tabs.forEach((t) => t.addEventListener('click', () => {
+    tabs.forEach((x) => x.classList.toggle('active', x === t));
     ov.querySelectorAll('.pane').forEach((p) => p.classList.toggle('active', p.dataset.pane === t.dataset.pane));
   }));
+  if (focusPane) { const t = [...tabs].find((x) => x.dataset.pane === focusPane); if (t) t.click(); }
+
   const close = () => { ov.hidden = true; ov.innerHTML = ''; load(); };
   ov.querySelector('#set-close').addEventListener('click', close);
   ov.addEventListener('click', (e) => { if (e.target === ov) close(); });
 
+  // General
   ov.querySelector('#save-general').addEventListener('click', async () => {
     try {
       await api('api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ board_name: ov.querySelector('#f-name').value, default_theme: ov.querySelector('#f-theme').value }) });
@@ -313,49 +430,86 @@ async function openSettings() {
     } catch (e) { showError('Save failed: ' + e.message); }
   });
   ov.querySelector('#logo-remove').addEventListener('click', async () => { try { await api('api/settings/logo/remove', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }); close(); } catch (e) { showError(e.message); } });
-  ov.querySelector('#save-source').addEventListener('click', async () => {
-    try { await api('api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ source_mode: ov.querySelector('#f-mode').value, source_sheet_id: ov.querySelector('#f-sheet').value, source_link: ov.querySelector('#f-link').value }) }); close(); }
-    catch (e) { showError('Save failed: ' + e.message); }
-  });
 
-  const impType = ov.querySelector('#imp-type'), impFile = ov.querySelector('#imp-file'), impLane = ov.querySelector('#imp-lane');
-  const syncImp = () => { impFile.hidden = impType.value === 'google'; impLane.hidden = impType.value !== 'csv'; };
+  // Data source chooser
+  const srcReveal = () => { const v = ov.querySelector('input[name=src]:checked').value; ov.querySelectorAll('[data-pane="source"] [data-when]').forEach((n) => { n.hidden = n.dataset.when !== v; }); };
+  ov.querySelectorAll('input[name=src]').forEach((r) => r.addEventListener('change', srcReveal)); srcReveal();
+  const impType = ov.querySelector('#imp-type'), impFile = ov.querySelector('#imp-file'), impLane = ov.querySelector('#imp-lane'), impSheet = ov.querySelector('#imp-sheet');
+  const syncImp = () => { impFile.hidden = impType.value === 'google'; impSheet.hidden = impType.value !== 'google'; impLane.hidden = impType.value !== 'csv'; };
   impType.addEventListener('change', syncImp); syncImp();
-  ov.querySelector('#do-import').addEventListener('click', async () => {
+  ov.querySelector('#src-apply').addEventListener('click', async () => {
+    const v = ov.querySelector('input[name=src]:checked').value;
     try {
-      const fd = new FormData(); fd.append('source_type', impType.value);
-      if (impType.value === 'google') fd.append('sheet_id', ov.querySelector('#f-sheet').value);
-      else { const f = impFile.files[0]; if (!f) { showError('Pick a file to import.'); return; } fd.append('file', f); if (impType.value === 'csv') fd.append('lane', impLane.value); }
-      const r = await api('api/import', { method: 'POST', body: fd });
-      showError(''); alertLine('Imported ' + r.rows + ' rows.'); close();
-    } catch (e) { showError('Import failed: ' + e.message); }
+      if (v === 'blank') {
+        if (!confirm('Start a fresh empty database and switch to Database mode? Existing database cards are cleared.')) return;
+        await api('api/source/create-db', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+        close();
+      } else if (v === 'create') {
+        if (!confirm('Create a new formatted Google Sheet (shared to owners) and use it as the source?')) return;
+        const r = await api('api/source/create-sheet', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+        alertLine('Sheet created & set as source.'); window.open(r.url, '_blank'); close();
+      } else if (v === 'sheet') {
+        const id = ov.querySelector('#src-sheet').value.trim();
+        if (!id) { showError('Enter a Google Sheet link or ID.'); return; }
+        await api('api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ source_mode: 'sheets-live', source_sheet_id: id }) });
+        close();
+      } else if (v === 'import') {
+        await api('api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ source_mode: 'database' }) });
+        const fd = new FormData(); fd.append('source_type', impType.value);
+        if (impType.value === 'google') fd.append('sheet_id', impSheet.value);
+        else { const f = impFile.files[0]; if (!f) { showError('Pick a file to import.'); return; } fd.append('file', f); if (impType.value === 'csv') fd.append('lane', impLane.value); }
+        const r = await api('api/import', { method: 'POST', body: fd });
+        alertLine('Imported ' + r.rows + ' rows.'); close();
+      }
+    } catch (e) { showError('Apply failed: ' + e.message); }
   });
 
+  // Access — owners
+  ov.querySelector('#own-add').addEventListener('click', async () => {
+    const email = ov.querySelector('#own-email').value.trim(); if (!email) return;
+    try { await api('api/owners', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email }) }); openSettings('access'); } catch (e) { showError('Add failed: ' + e.message); }
+  });
+  ov.querySelectorAll('#own-list .x').forEach((b) => b.addEventListener('click', async () => {
+    try { await api('api/owners/remove', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: b.dataset.owner }) }); openSettings('access'); } catch (e) { showError('Remove failed: ' + e.message); }
+  }));
+  // Access — editors/viewers
   ov.querySelector('#acc-add').addEventListener('click', async () => {
     const email = ov.querySelector('#acc-email').value.trim(); const role = ov.querySelector('#acc-role').value;
     if (!email) return;
-    try { await api('api/access', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email, role }) }); openSettings(); } catch (e) { showError('Add failed: ' + e.message); }
+    try { await api('api/access', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email, role }) }); openSettings('access'); } catch (e) { showError('Add failed: ' + e.message); }
   });
   ov.querySelectorAll('#acc-list .x').forEach((b) => b.addEventListener('click', async () => {
-    try { await api('api/access/remove', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: b.dataset.email }) }); openSettings(); } catch (e) { showError('Remove failed: ' + e.message); }
+    try { await api('api/access/remove', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: b.dataset.email }) }); openSettings('access'); } catch (e) { showError('Remove failed: ' + e.message); }
   }));
-  ov.querySelector('#create-sheet').addEventListener('click', async () => {
-    if (!confirm('Create a new formatted Google Sheet (shared to owners) and use it as the source?')) return;
-    try { const r = await api('api/source/create-sheet', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }); alertLine('Sheet created & set as source.'); window.open(r.url, '_blank'); close(); } catch (e) { showError('Create failed: ' + e.message); }
+
+  // Backups
+  ov.querySelector('#bk-save').addEventListener('click', async () => {
+    try {
+      await api('api/backups/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
+        enabled: ov.querySelector('#bk-enabled').checked,
+        time: ov.querySelector('#bk-time').value,
+        daily: ov.querySelector('#bk-daily').value, weekly: ov.querySelector('#bk-weekly').value, monthly: ov.querySelector('#bk-monthly').value,
+      }) });
+      alertLine('Backup schedule saved.');
+    } catch (e) { showError('Save failed: ' + e.message); }
   });
-  ov.querySelector('#create-db').addEventListener('click', async () => {
-    if (!confirm('Start a fresh empty database and switch to Database mode? Existing database cards are cleared.')) return;
-    try { await api('api/source/create-db', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }); close(); } catch (e) { showError('Create failed: ' + e.message); }
+  ov.querySelector('#bk-now').addEventListener('click', async () => {
+    try { const r = await api('api/backups/run', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }); alertLine('Backup done (' + r.name + ').'); openSettings('backup'); } catch (e) { showError('Backup failed: ' + e.message); }
+  });
+  ov.querySelectorAll('#bk-list [data-dl]').forEach((b) => b.addEventListener('click', () => { window.location.href = 'api/backups/download?name=' + encodeURIComponent(b.dataset.dl); }));
+  ov.querySelector('#bk-restore').addEventListener('click', async () => {
+    const f = ov.querySelector('#bk-file').files[0];
+    if (!f) { showError('Pick a .db backup file.'); return; }
+    if (!confirm('Restore from this file? All current data is replaced (a safety backup is taken first).')) return;
+    try { const fd = new FormData(); fd.append('file', f); await api('api/backups/restore', { method: 'POST', body: fd }); alertLine('Restored.'); close(); } catch (e) { showError('Restore failed: ' + e.message); }
   });
   ov.querySelector('#do-export').addEventListener('click', () => { window.location.href = 'api/export'; });
 }
 
-function alertLine(m) { const b = document.getElementById('error'); b.style.color = 'var(--good)'; b.textContent = m; b.hidden = false; setTimeout(() => { b.style.color = ''; b.hidden = true; }, 4000); }
-
 // ---- controls ----
 document.getElementById('brand').addEventListener('click', () => location.reload());
 document.getElementById('refresh').addEventListener('click', load);
-document.getElementById('settings-btn').addEventListener('click', openSettings);
+document.getElementById('settings-btn').addEventListener('click', () => openSettings());
 
 load();
 setInterval(load, 120000);
