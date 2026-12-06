@@ -35,11 +35,14 @@ sheet, or `OWNER_EMAILS` set) skip the wizard automatically on upgrade.
 Fixed set: **pipeline**, **follow-ups**, **shipments**, **orders**, **admin**.
 Pipeline and follow-ups are editable (drag to change stage, writes to the source);
 the rest are read-only. Editors can drag whole **sections** to reorder them (persists).
+Owners can rename sections and hide the ones they don't use (Settings → General → Sections,
+v2.3+). Hidden sections keep their cards; at least one section stays visible.
 
 ## Settings (owner-only, in-app)
 
 - **General:** board name, logo upload (png/jpg/svg/webp, ≤1 MB — also the browser tab
-  favicon; without a logo the favicon is an auto-generated accent-colored badge), default theme.
+  favicon; without a logo the favicon is an auto-generated accent-colored badge), default theme,
+  and **Sections** (rename or hide each lane; a blank name resets it to the default).
 - **Data source:** a single chooser to set/switch the source — Database (blank), Database
   (import from Google Sheet link/ID, Excel, or CSV), connect an existing Google Sheet, or
   create a new one. Import replaces the DB data. Accepts a full Sheets URL or a bare ID.
