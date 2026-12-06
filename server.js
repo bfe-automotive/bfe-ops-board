@@ -18,6 +18,7 @@ const { roleFor } = require('./lib/roles');
 
 const PIPELINE_STAGES = ['Planned', 'In Development', 'Live'];
 const FOLLOWUP_STAGES = ['Waiting', 'Closed'];
+const KNOWN_LANES = ['pipeline', 'followups', 'shipments', 'orders', 'admin'];
 const LANE_RAW_KEY = { pipeline: 'proj', followups: 'fu', shipments: 'ship', orders: 'orders', admin: 'admin' };
 
 const uploadLogo = multer({ storage: multer.memoryStorage(), limits: { fileSize: cfg.LOGO_MAX_BYTES } });
@@ -142,8 +143,20 @@ app.post('/api/lanes/order', async (req, res) => {
   try { dbm.setLaneOrder(order); res.json({ ok: true }); } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
+// Section names + visibility (owner). Body: { lanes: [{ key, title, hidden }] }
+app.post('/api/lanes/settings', async (req, res) => {
+  if (!(await requireOwner(req, res))) return;
+  const list = (req.body || {}).lanes;
+  if (!Array.isArray(list) || !list.length) return res.status(400).json({ error: 'lanes array required' });
+  if (list.some((l) => !l || !KNOWN_LANES.includes(l.key))) return res.status(400).json({ error: 'bad lane' });
+  const hiddenNow = new Set(dbm.getLanes().filter((l) => l.hidden).map((l) => l.key));
+  list.forEach((l) => { if (l.hidden) hiddenNow.add(l.key); else hiddenNow.delete(l.key); });
+  if (hiddenNow.size >= KNOWN_LANES.length) return res.status(400).json({ error: 'Keep at least one section visible.' });
+  try { dbm.setLaneSettings(list); res.json({ ok: true, lanes: dbm.getLanes() }); }
+  catch (e) { res.status(500).json({ error: e.message }); }
+});
+
 // ---- Card CRUD (editor, database mode only) ----
-const KNOWN_LANES = ['pipeline', 'followups', 'shipments', 'orders', 'admin'];
 function dbMode() { return dbm.getSetting('source_mode') === 'database'; }
 
 app.post('/api/cards', async (req, res) => {
