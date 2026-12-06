@@ -172,3 +172,7 @@ h1,h2,h3{font-family:var(--f-head); margin:0; text-wrap:balance}
 .field input[type="time"]{width:120px}
 .foot{margin-top:28px;color:var(--faint);font-size:11.5px;text-align:center}
 [hidden]{display:none!important}
+.lane-set{display:flex;flex-direction:column;gap:6px}
+.lane-row{display:flex;align-items:center;gap:10px;background:var(--surface-2);border:1px solid var(--border);border-radius:9px;padding:6px 11px}
+.lane-row .lane-title{flex:1;min-width:0;border:none;background:transparent;padding:4px 0}
+.lane-row .lane-show{accent-color:var(--accent);width:16px;height:16px;flex:none}
