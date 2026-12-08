@@ -194,7 +194,8 @@ function renderLaneRead(sec, key) {
 
 function renderSections() {
   const host = document.getElementById('sections'); host.innerHTML = '';
-  (BOARD.lanes || []).forEach((lane) => {
+  const hiddenKeys = (BOARD.lanes || []).filter((l) => l.hidden).map((l) => l.key);
+  (BOARD.lanes || []).filter((l) => !l.hidden).forEach((lane) => {
     const { sec } = sectionShell(lane);
     if (lane.key === 'pipeline') renderLanePipeline(sec);
     else if (lane.key === 'followups') renderLaneFollowups(sec);
@@ -205,7 +206,8 @@ function renderSections() {
     new Sortable(host, {
       handle: '.grip', animation: 150, ghostClass: 'sortable-ghost',
       onEnd: () => {
-        const order = [...host.children].map((s) => s.dataset.key);
+        // hidden sections keep their place at the end so un-hiding is predictable
+        const order = [...host.children].map((s) => s.dataset.key).concat(hiddenKeys);
         api('api/lanes/order', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ order }) })
           .then(() => showError('')).catch((e) => { showError('Reorder failed: ' + e.message); load(); });
       },
@@ -321,6 +323,10 @@ async function openSettings(focusPane) {
   const s = data.settings;
   const themeOpts = THEMES.map(([v, l]) => `<option value="${v}"${v === s.default_theme ? ' selected' : ''}>${l}</option>`).join('');
   const li = data.lastImport;
+  const lanesHtml = (data.lanes || []).map((l) => `<div class="lane-row" data-lane="${esc(l.key)}">
+      <input type="checkbox" class="lane-show"${l.hidden ? '' : ' checked'} title="Show this section">
+      <input class="lane-title" maxlength="60" value="${esc(l.title)}" aria-label="Name for ${esc(l.key)} section">
+    </div>`).join('');
 
   // owners + grants
   const envOwners = (data.owners && data.owners.env) || [];
@@ -355,6 +361,10 @@ async function openSettings(focusPane) {
         <div class="rowline"><input type="file" id="f-logo" accept="image/png,image/jpeg,image/svg+xml,image/webp">
         <button class="pbtn ghost" id="logo-remove" type="button">Remove</button></div>
         <div class="hint">png / jpg / svg / webp, max 1 MB. Also used as the browser tab icon.</div>
+      </div>
+      <div class="field"><label>Sections</label>
+        <div class="lane-set">${lanesHtml}</div>
+        <div class="hint">Rename a section or untick it to hide it. Leave a name blank to go back to the default. Hidden sections keep their cards.</div>
       </div>
       <div class="rowline"><button class="pbtn" id="save-general" type="button">Save</button></div>
     </div>
@@ -424,6 +434,8 @@ async function openSettings(focusPane) {
   ov.querySelector('#save-general').addEventListener('click', async () => {
     try {
       await api('api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ board_name: ov.querySelector('#f-name').value, default_theme: ov.querySelector('#f-theme').value }) });
+      const lanes = [...ov.querySelectorAll('.lane-row')].map((r) => ({ key: r.dataset.lane, title: r.querySelector('.lane-title').value, hidden: !r.querySelector('.lane-show').checked }));
+      if (lanes.length) await api('api/lanes/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ lanes }) });
       const file = ov.querySelector('#f-logo').files[0];
       if (file) { const fd = new FormData(); fd.append('logo', file); await api('api/settings/logo', { method: 'POST', body: fd }); }
       close();
