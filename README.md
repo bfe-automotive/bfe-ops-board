@@ -38,6 +38,19 @@ the rest are read-only. Editors can drag whole **sections** to reorder them (per
 Owners can rename sections and hide the ones they don't use (Settings → General → Sections,
 v2.3+). Hidden sections keep their cards; at least one section stays visible.
 
+### Update-age badges (v2.4+)
+
+Cards on the dated lanes (**follow-ups**, **shipments**, **admin**, **orders**) show an
+**age badge** ("9d ago") derived from their date field — "Last update" for follow-ups /
+shipments / admin, "Placed" for orders. It's color-coded: green under 7 days, amber at
+7+, red at 14+. The date is parsed from the cell text (a leading `YYYY-MM-DD:` is ideal;
+an `M/D` elsewhere in the note also works; cells with no date show no badge). Hover shows
+the exact date.
+
+When an editor drags a **follow-up** to a new stage, the board asks whether to mark it
+updated today; on yes it prepends `YYYY-MM-DD: → <stage>` to the "Last update" cell
+(keeping the old note), which resets the age badge. Move endpoint: `POST /api/followup/stamp`.
+
 ## Settings (owner-only, in-app)
 
 - **General:** board name, logo upload (png/jpg/svg/webp, ≤1 MB — also the browser tab

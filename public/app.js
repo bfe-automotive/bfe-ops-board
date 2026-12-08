@@ -24,6 +24,35 @@ function toneFor(text) {
 }
 const pill = (text, tone) => text ? `<span class="pill ${tone || toneFor(text)}">${esc(text)}</span>` : '';
 
+// ---- update-age badge ----
+// Pull a date out of a freeform "last update" cell: prefer a leading/any ISO date,
+// else an M/D[/YY] token (assume current year; if that lands in the future, use last year).
+function parseUpdateDate(text) {
+  if (!text) return null;
+  const s = String(text);
+  let m = s.match(/(\d{4})-(\d{1,2})-(\d{1,2})/);
+  if (m) { const d = new Date(+m[1], +m[2] - 1, +m[3]); return isNaN(d.getTime()) ? null : d; }
+  m = s.match(/\b(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?\b/);
+  if (m) {
+    let y = m[3] ? (+m[3] < 100 ? 2000 + +m[3] : +m[3]) : new Date().getFullYear();
+    let d = new Date(y, +m[1] - 1, +m[2]);
+    if (!m[3] && d.getTime() - Date.now() > 7 * 864e5) d = new Date(y - 1, +m[1] - 1, +m[2]);
+    return isNaN(d.getTime()) ? null : d;
+  }
+  return null;
+}
+function ageHTML(text) {
+  const d = parseUpdateDate(text);
+  if (!d) return '';
+  let days = Math.floor((Date.now() - d.getTime()) / 864e5);
+  if (days < 0) days = 0;
+  const label = days === 0 ? 'today' : days + 'd ago';
+  const rel = days === 0 ? 'today' : (days + ' day' + (days === 1 ? '' : 's') + ' ago');
+  const cls = days >= 14 ? 'stale' : (days >= 7 ? 'aging' : 'fresh');
+  const iso = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  return `<span class="agepill ${cls}" title="Last update: ${iso} (${rel})">${label}</span>`;
+}
+
 let BOARD = null;
 let WIZARD_OPEN = false;
 const canEdit = () => BOARD && BOARD.role === 'editor';
@@ -117,15 +146,25 @@ function sectionShell(lane) {
   return { sec, head };
 }
 
-function makeSortable(list, group, moveUrl) {
+function makeSortable(list, group, moveUrl, stampUrl) {
   if (!canEdit() || typeof Sortable === 'undefined') return;
   new Sortable(list, {
     group, animation: 150, ghostClass: 'sortable-ghost', chosenClass: 'sortable-chosen',
     onEnd: (evt) => {
       const id = evt.item.dataset.id; const stage = evt.to.dataset.stage;
+      const fromStage = evt.from.dataset.stage;
       if (!stage) return;
-      api(moveUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: isNaN(+id) ? id : +id, stage }) })
-        .then(() => { showError(''); load(); })
+      const cid = isNaN(+id) ? id : +id;
+      api(moveUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: cid, stage }) })
+        .then(async () => {
+          showError('');
+          // Only offer to stamp when the stage actually changed (not an in-column reorder).
+          if (stampUrl && fromStage && fromStage !== stage && confirm('Mark this follow-up as updated today?')) {
+            try { await api(stampUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: cid, stage }) }); }
+            catch (e) { showError('Date stamp failed: ' + e.message); }
+          }
+          load();
+        })
         .catch((e) => { showError('Move failed: ' + e.message); load(); });
     },
   });
@@ -140,13 +179,13 @@ function pipeCard(p) {
 function followRow(f) {
   const r = el('div', 'card' + (canEdit() ? ' draggable' : '')); r.dataset.id = f.id;
   const meta = [f.next, f.updated ? ('Updated ' + f.updated) : ''].filter(Boolean).join(' · ');
-  r.innerHTML = `<div class="nm">${esc(f.company)}</div>` + (f.re ? `<div class="nt">${esc(f.re)}</div>` : '') + (meta ? `<div class="nt">${esc(meta)}</div>` : '') + pill(f.status);
+  r.innerHTML = `<div class="nm">${esc(f.company)}</div>` + (f.re ? `<div class="nt">${esc(f.re)}</div>` : '') + (meta ? `<div class="nt">${esc(meta)}</div>` : '') + pill(f.status) + ageHTML(f.updated);
   if (dbEdit()) r.appendChild(actionsEl('followups', f));
   return r;
 }
-function readRow(initial, title, subtitle, meta, status) {
+function readRow(initial, title, subtitle, meta, status, ageHtml) {
   const r = el('div', 'row');
-  r.innerHTML = `<div class="ic">${initial}</div><div class="body"><div class="t">${esc(title)}</div>` + (subtitle ? `<div class="s">${esc(subtitle)}</div>` : '') + (meta ? `<div class="m">${esc(meta)}</div>` : '') + `</div><div class="right">${pill(status)}</div>`;
+  r.innerHTML = `<div class="ic">${initial}</div><div class="body"><div class="t">${esc(title)}</div>` + (subtitle ? `<div class="s">${esc(subtitle)}</div>` : '') + (meta ? `<div class="m">${esc(meta)}</div>` : '') + `</div><div class="right">${pill(status)}${ageHtml || ''}</div>`;
   return r;
 }
 
@@ -173,7 +212,7 @@ function renderLaneFollowups(sec) {
     const list = el('div', 'cards'); list.dataset.stage = stage;
     BOARD.followups.filter((f) => f.stage === stage).forEach((f) => list.appendChild(followRow(f)));
     box.appendChild(list); cols.appendChild(box);
-    makeSortable(list, 'fu', 'api/followup/move');
+    makeSortable(list, 'fu', 'api/followup/move', 'api/followup/stamp');
   });
   sec.appendChild(cols);
 }
@@ -183,9 +222,9 @@ function renderLaneRead(sec, key) {
   if (!data.length) { wrap.appendChild(el('div', 'empty', key === 'orders' ? '<div class="big">All caught up</div>Nothing to pack.' : 'Nothing here.')); sec.appendChild(wrap); return; }
   data.forEach((item) => {
     let r;
-    if (key === 'shipments') r = readRow(initials(item.source || item.item), item.item, item.detail, item.updated ? ('Updated ' + item.updated) : '', item.status);
-    else if (key === 'orders') r = readRow('#', item.order, (item.customer ? item.customer + ' · ' : '') + item.items, item.placed, item.status);
-    else r = readRow(initials(item.item), item.item, item.detail, item.updated ? ('Updated ' + item.updated) : '', item.status);
+    if (key === 'shipments') r = readRow(initials(item.source || item.item), item.item, item.detail, item.updated ? ('Updated ' + item.updated) : '', item.status, ageHTML(item.updated));
+    else if (key === 'orders') r = readRow('#', item.order, (item.customer ? item.customer + ' · ' : '') + item.items, item.placed, item.status, ageHTML(item.placed));
+    else r = readRow(initials(item.item), item.item, item.detail, item.updated ? ('Updated ' + item.updated) : '', item.status, ageHTML(item.updated));
     if (dbEdit()) r.querySelector('.body').appendChild(actionsEl(key, item));
     wrap.appendChild(r);
   });

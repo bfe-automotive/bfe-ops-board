@@ -136,6 +136,35 @@ app.post('/api/followup/move', async (req, res) => {
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
+// Stamp today's date (America/Chicago) onto a follow-up's "Last update" when a card
+// is moved to a new stage. Confirmed client-side; preserves the existing note as history.
+function todayCT() {
+  try { return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Chicago' }).format(new Date()); }
+  catch (e) { return new Date().toISOString().slice(0, 10); }
+}
+app.post('/api/followup/stamp', async (req, res) => {
+  if (!(await requireEditor(req, res))) return;
+  const { id, stage } = req.body || {};
+  const tag = `${todayCT()}: → ${String(stage || '').trim()}`.trim();
+  try {
+    if (dbMode()) {
+      const card = dbm.getCard(Number(id));
+      if (!card) return res.status(404).json({ error: 'card not found' });
+      let d = {}; try { d = card.data ? JSON.parse(card.data) : {}; } catch (e) { d = {}; }
+      d.updated = d.updated ? `${tag} · ${d.updated}` : tag;
+      dbm.updateCard(Number(id), { data: JSON.stringify(d) });
+    } else {
+      const sheetId = dbm.getSetting('source_sheet_id');
+      const row = Number(id);
+      const cur = await sheets.getValues(sheetId, `'Follow-ups'!G${row}:G${row}`);
+      const existing = (cur[0] && cur[0][0] != null) ? String(cur[0][0]) : '';
+      const upd = existing ? `${tag} · ${existing}` : tag;
+      await sheets.setCell(sheetId, `'Follow-ups'!G${row}`, upd);
+    }
+    res.json({ ok: true });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
 app.post('/api/lanes/order', async (req, res) => {
   if (!(await requireEditor(req, res))) return;
   const order = (req.body || {}).order;
